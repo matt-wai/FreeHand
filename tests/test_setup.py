@@ -238,6 +238,21 @@ def test_print_mode_continues_the_last_session_of_the_directory(tmp_path, monkey
     assert cli.main(["--resume", "no-such-session", "-p", "x"]) == 2
 
 
+def test_max_cost_usd_in_the_settings_stops_new_sessions(tmp_path, monkeypatch, capsys):
+    session.save_setting("max_cost_usd", 0.0001)                # below the first call's cost at gpt-6.1-sol prices
+    for interactive in (True, False):
+        assert session.new_config(tmp_path, interactive=interactive)["max_cost_usd"] == 0.0001
+    srv = FakeResponses([[call("bash", 1, command="true")], [say("done")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        monkeypatch.chdir(tmp_path)
+        cli.main(["-p", "a task", "--json"])
+    finally:
+        srv.close()
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result["status"] == "stopped_max_cost" and len(srv.requests) == 1
+
+
 @pytest.mark.parametrize("previous_calls", [1, 2, 3])
 def test_print_mode_resume_gets_a_full_max_turns_budget(tmp_path, monkeypatch, capsys, previous_calls):
     script = [[call("bash", k, command="true")] for k in range(1, previous_calls)]

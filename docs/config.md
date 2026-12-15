@@ -41,6 +41,7 @@ replaced by defaults and never written over.
 | `unbounded_connection_retries` | boolean | `true` | keep waiting for a lost remote network until stopped |
 | `stream_idle_timeout_ms` | milliseconds | `300000` | timeout waiting for response data; a connection that sends only keep-alives gets four times as long |
 | `retry_budget_s` | seconds or `null` | `null` | optional cap on accumulated retry waits, excluding request time |
+| `max_cost_usd` | dollars or `null` | `null` | a session stops (`stopped_max_cost`) once its total cost reaches this; only a model with a known price has a cost |
 | `gateway` | an object | none | one service for several model families: see [gateway.md](gateway.md) |
 | `mcp_servers` | `{"<name>": {...}}` | none | MCP servers, written by `freehand mcp add` and `freehand mcp import`: see [MCP servers](usage.md#mcp-servers) |
 
