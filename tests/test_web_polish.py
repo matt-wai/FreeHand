@@ -335,6 +335,32 @@ def test_a_working_conversation_is_seen_in_a_folded_project_and_its_dot_never_co
                                       ".map(m => m.textContent).join(' ')")
 
 
+def test_folded_conversations_show_working_then_unread_until_reviewed(page):
+    page.eval("""view.overview.no_project.sessions = [
+      {id: 'writing', title: 'Release notes', busy: true, updated: 100},
+      {id: 'done', title: 'Draft ready', busy: false, updated: 100}
+    ];
+    seen.done = 0;
+    drawSessions();""")
+    dot = "document.querySelector('#conversations .side-head .dot')"
+    assert page.eval(dot) is None
+    ui.click(page, "#conversations-heading")
+    assert page.eval(f"{dot}?.className") == "dot working"
+    assert page.eval(f"{dot}.getBoundingClientRect().width") > 0
+    assert page.eval(f"{dot}.getAttribute('aria-label')") == "1 conversation working"
+    page.eval("Object.assign(view.overview.no_project.sessions[0], {busy: false, updated: 110}); drawSessions()")
+    assert page.eval(f"{dot}.className") == "dot unread"
+    assert page.eval(f"{dot}.title") == "2 conversations finished since you last looked"
+    page.eval("freehandLanguage('zh')")
+    assert page.eval(f"{dot}.title") == "2 个会话已完成，尚未查看"
+    ui.click(page, "#conversations-heading")
+    assert page.eval(dot) is None
+    assert page.eval("document.querySelectorAll('#conversation-list .row.unread').length") == 2
+    ui.click(page, "#conversations-heading")
+    page.eval("markSeen('writing'); markSeen('done'); drawSessions()")
+    assert page.eval(dot) is None
+
+
 def test_a_runs_dots_line_up_with_the_text_and_its_thread_runs_through_their_centres_between_them(page):
     page.eval(f"drawHistory({json.dumps(turn(['ls', 'cat src/rates.py', 'pytest -q']))})")
     page.wait_for("Boolean(document.querySelector('#log .turn > summary'))")

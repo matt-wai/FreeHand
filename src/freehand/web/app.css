@@ -883,8 +883,8 @@ dialog.rewind-dialog { width: min(580px, calc(100vw - 32px)); padding: 22px 24px
 #sessions .row > .i.draft { position: absolute; left: 6px; top: 50%; width: 12px; height: 12px; margin-top: -6px;
                             color: var(--muted); }
 #sessions > .row > .i.draft { position: static; flex: none; align-self: center; margin-top: 0; }
-/* a folded project's dot: beside its name, for the rows out of sight */
-.proj-head .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px 0 -1px; }
+/* beside the heading when its rows are out of sight */
+.side-head .dot, .proj-head .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px 0 -1px; }
 @keyframes flow { from { background-position: 0% 0%; } to { background-position: 100% 100%; } }
 .turn.live > summary .shimmer { font-size: inherit; }
 .you .pics img { cursor: zoom-in; }
