@@ -111,11 +111,36 @@ def error_code(body: str) -> str | None:
     return err if isinstance(err, str) else data.get("code")
 
 
+REDIRECTS = (301, 302, 303, 307, 308)
+
+
+def redirect_message(where: str) -> str:
+    return (f"redirected to {where}, which is not followed: the request's credential is for the address it was sent "
+            "to only")
+
+
+class Redirected(urllib.error.HTTPError):
+    """A redirect that was not followed (see NoRedirect)."""
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib re-sends a request's headers, Authorization among them, to whatever address a redirect names, and the
+    checks made of the configured address are not made of that one: a redirect is an error that names it instead."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        raise Redirected(req.full_url, code, redirect_message(newurl), headers, fp)
+
+
+def urlopen(req: urllib.request.Request, timeout: float) -> Any:
+    """urllib.request.urlopen for a request that carries a credential: a redirect raises Redirected."""
+    return urllib.request.build_opener(NoRedirect).open(req, timeout=timeout)
+
+
 def post_form(url: str, fields: dict[str, str], timeout: float = 60) -> dict[str, Any]:
     req = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode(), method="POST", headers={
         "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json",
         "User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
     return json.loads(raw) if raw.strip() else {}
 
@@ -124,7 +149,7 @@ def get_json(url: str, token: str | None = None, timeout: float = 60) -> Any:
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+    with urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
         return json.loads(resp.read())
 
 

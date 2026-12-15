@@ -646,7 +646,7 @@ def _abortable_opener(tracker: _SocketTracker) -> urllib.request.OpenerDirector:
             # check_hostname argument (the context carries it), and passing either fails every HTTPS call there.
             return self.do_open(_HTTPSConn, req, context=self._context)
 
-    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())
+    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(), _auth.NoRedirect())
 
 
 class _TrackedNetStream:
@@ -712,8 +712,15 @@ def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], r
                     return json.loads(resp.read().decode("utf-8"))
                 finally:
                     agent._resp = None
+    except _auth.Redirected as exc:
+        raise _redirected(exc.code, str(exc.reason)) from None
     except urllib.error.HTTPError as exc:
         raise HTTPStatusError(exc.code, exc.read().decode("utf-8", "replace"), _retry_after(exc.headers)) from None
+
+
+def _redirected(status: int, message: str) -> HTTPStatusError:
+    return HTTPStatusError(status, json.dumps({"error": {"message": f"{message}. If the service has moved there, "
+                                                                    "set api_base to the new address"}}))
 
 
 # ----------------------------------------------------------------------------------------------------------------- #
@@ -1220,6 +1227,7 @@ def anthropic_client(api_key: Any, base_url: str, max_retries: int = 0, timeout:
     """An SDK client. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the
     system proxy for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be
     sent to the proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces).
+    Redirects are not followed: on a redirect to another host httpx drops Authorization but sends x-api-key on.
 
     *google*: *api_key* is a Google access token and *base_url* a Vertex AI location
     (https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>); the SDK's Vertex client puts
@@ -1230,9 +1238,9 @@ def anthropic_client(api_key: Any, base_url: str, max_retries: int = 0, timeout:
     the region in the host, or else the one AWS_REGION or the default profile names."""
     import anthropic
     kwargs: dict[str, Any] = {"base_url": base_url, "max_retries": max_retries, "timeout": timeout}
-    if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
-        kwargs["http_client"] = anthropic.DefaultHttpxClient(
-            mounts={"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None})
+    local = urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1")
+    kwargs["http_client"] = anthropic.DefaultHttpxClient(follow_redirects=False, **(
+        {"mounts": {"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None}} if local else {}))
     vertex = VERTEX.fullmatch(base_url) if google else None
     if google and not vertex:
         raise ValueError(f"{base_url} is not a Vertex AI address like "
@@ -1552,6 +1560,9 @@ class Anthropic:
                     finally:
                         agent._resp = None
         except anthropic.APIStatusError as exc:
+            if exc.status_code in _auth.REDIRECTS:
+                where = exc.response.headers.get("location") or "another address"
+                raise _redirected(exc.status_code, _auth.redirect_message(where)) from None
             body = json.dumps(exc.body) if isinstance(exc.body, (dict, list)) else str(exc.body or exc.message)
             raise HTTPStatusError(exc.status_code, body, _retry_after(getattr(exc.response, "headers", None))) from None
         except anthropic.APITimeoutError:
