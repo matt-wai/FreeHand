@@ -195,6 +195,7 @@ run the benchmarks with Freehand.
 | Anthropic | `freehand login anthropic`, then `freehand --provider anthropic` |
 | GitHub Copilot (experimental) | [Install the optional SDK](docs/copilot.md), then `freehand login copilot` |
 | Amazon Bedrock | `freehand login bedrock` (Claude) or `freehand login bedrock-openai`, with a Bedrock API key and a region |
+| Claude on Amazon Bedrock with an AWS profile or SSO | `pip install 'freehand-ai[bedrock]'` and `aws sso login --profile <name>`, then `freehand login bedrock-sso --profile <name>` ([details](docs/usage.md#claude-on-amazon-bedrock-with-an-aws-profile)) |
 | Azure OpenAI, Claude in Microsoft Foundry | `freehand login azure` or `freehand login azure-claude`, with an API key, the resource and the deployment |
 | Google Vertex AI | `pip install 'freehand-ai[vertex]'` and `gcloud auth application-default login`, then `freehand login vertex` (Gemini) or `freehand login vertex-claude`, with the project |
 | Any OpenAI-compatible Chat Completions API | `freehand --provider openai-chat --api-base <url> --api-key-env <VAR>` |

@@ -1210,17 +1210,24 @@ NO_ADAPTIVE_THINKING = ("claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-
 
 
 VERTEX = re.compile(r"(?P<root>https?://[^/]+/v1)/projects/(?P<project>[^/]+)/locations/(?P<location>[^/]+)/?")
+# The region in a Bedrock Runtime host, a FIPS or PrivateLink one included (vpce-....bedrock-runtime.<region>.vpce...).
+BEDROCK = re.compile(r"(?:^|\.)bedrock-runtime(?:-fips)?\.(?P<region>[a-z]{2}(?:-[a-z]+)+-\d{1,2})\.(?:vpce\.)?"
+                     r"amazonaws\.com$")
 
 
-def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout: float = 300,
-                     google: bool = False) -> Any:
+def anthropic_client(api_key: Any, base_url: str, max_retries: int = 0, timeout: float = 300,
+                     google: bool = False, aws: bool = False) -> Any:
     """An SDK client. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the
     system proxy for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be
     sent to the proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces).
 
     *google*: *api_key* is a Google access token and *base_url* a Vertex AI location
     (https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>); the SDK's Vertex client puts
-    the model in the path and the API version in the body."""
+    the model in the path and the API version in the body.
+
+    *aws*: *api_key* is the (access key, secret key, session token) of AWS credentials and *base_url* a Bedrock Runtime
+    address (https://bedrock-runtime.<region>.amazonaws.com); the SDK's Bedrock client signs every request (SigV4) for
+    the region in the host, or else the one AWS_REGION or the default profile names."""
     import anthropic
     kwargs: dict[str, Any] = {"base_url": base_url, "max_retries": max_retries, "timeout": timeout}
     if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
@@ -1233,6 +1240,11 @@ def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout:
     if vertex:
         return anthropic.AnthropicVertex(access_token=api_key, project_id=vertex["project"],
                                          region=vertex["location"], **{**kwargs, "base_url": vertex["root"]})
+    if aws:
+        access, secret, session_token = api_key
+        region = BEDROCK.search(urllib.parse.urlsplit(base_url).hostname or "")
+        return anthropic.AnthropicBedrock(aws_access_key=access, aws_secret_key=secret, aws_session_token=session_token,
+                                          aws_region=region["region"] if region else None, **kwargs)
     return anthropic.Anthropic(api_key=api_key, **kwargs)
 
 
@@ -1516,7 +1528,8 @@ class Anthropic:
             need = f"set {env}" if env else 'name the variable that holds the key for this address ("api_key_env")'
             raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message": need}}))
         client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
-                                  timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google")
+                                  timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google",
+                                  aws=agent.cfg.get("auth") == "aws")
         params = self.params(agent)
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)

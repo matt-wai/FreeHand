@@ -16,6 +16,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -520,3 +521,81 @@ def google_token(force_refresh: bool = False) -> str:
         except google.auth.exceptions.TransportError as exc:
             raise AuthError(f"Google's sign-in service could not be reached: {exc}") from None
         return str(creds.token)
+
+
+# ---- AWS (Claude on Bedrock) --------------------------------------------------------------------------------------- #
+# Bedrock also takes requests signed (SigV4) with the person's AWS credentials instead of a Bedrock API key: a profile
+# the AWS CLI keeps (`aws sso login --profile <name>`), the environment, or the machine's role. botocore reads and
+# refreshes them; boto3, which the Anthropic SDK signs with, is an optional dependency imported only here.
+AWS_INSTALL = "Bedrock with an AWS profile needs boto3: pip install 'freehand-ai[bedrock]'"
+AWS_LOGIN = "No AWS credentials on this computer. Run `aws configure sso`, then `aws sso login`."
+AWS_PROFILE = re.compile(r"[\w.@+=,/-]{1,128}")
+AWS_ENV = ("AWS_ACCESS_KEY_ID", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+           "AWS_CONTAINER_CREDENTIALS_FULL_URI")
+_aws: dict[Any, Any] = {}
+_aws_lock = threading.Lock()
+
+
+def aws_installed() -> bool:
+    """Whether boto3 is there to import (`freehand-ai[bedrock]`), without importing it."""
+    try:
+        return importlib.util.find_spec("boto3") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def aws_problem() -> str | None:
+    """Why there are no AWS credentials to use, in words for the person; None when there seem to be some. Looks only
+    for the AWS CLI's files and the variables botocore reads: whether they still work is learned when they are read."""
+    if not aws_installed():
+        return AWS_INSTALL
+    files = (os.environ.get("AWS_CONFIG_FILE") or "~/.aws/config",
+             os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or "~/.aws/credentials")
+    found = any(os.environ.get(name) for name in AWS_ENV) or any(Path(f).expanduser().is_file() for f in files)
+    return None if found else AWS_LOGIN
+
+
+def aws_login(profile: str | None) -> str:
+    return f"Run `aws sso login{f' --profile {profile}' if profile else ''}`."
+
+
+def aws_region(profile: str | None) -> str | None:
+    """The region *profile* (None: the default) names in the AWS config, if any."""
+    try:
+        import botocore.session
+        return botocore.session.Session(profile=profile).get_config_variable("region") or None
+    except Exception:  # noqa: BLE001  (no botocore, no such profile, a config file that cannot be read)
+        return None
+
+
+def aws_credentials(profile: str | None, force_refresh: bool = False) -> tuple[str, str, str | None]:
+    """The access key, secret key and session token of *profile* (None: botocore's default chain), refreshed before
+    they expire, read anew when *force_refresh* (the service refused the last ones). NeedLogin when there are none or
+    the SSO sign-in has lapsed; AuthError when AWS could not be reached, which is worth retrying."""
+    try:
+        import botocore.exceptions
+        import botocore.session
+    except ImportError:
+        raise NeedLogin(AWS_INSTALL) from None
+    of = f" for the AWS profile {profile}" if profile else ""
+    with _aws_lock:
+        try:
+            if force_refresh or profile not in _aws:
+                _aws[profile] = botocore.session.Session(profile=profile)
+            found = _aws[profile].get_credentials()
+            creds = found.get_frozen_credentials() if found else None
+        except botocore.exceptions.ConnectionError as exc:
+            raise AuthError(f"AWS could not be reached to refresh the credentials{of}: {exc}") from None
+        except (botocore.exceptions.SSOError, botocore.exceptions.TokenRetrievalError):
+            _aws.pop(profile, None)         # read again once the person signs in anew
+            raise NeedLogin(f"The AWS SSO sign-in{of} is missing or has expired. {aws_login(profile)}") from None
+        except botocore.exceptions.ProfileNotFound:
+            _aws.pop(profile, None)
+            name = profile or os.environ.get("AWS_PROFILE") or "default"
+            raise NeedLogin(f"There is no AWS profile {name}. Run `aws configure sso --profile {name}`.") from None
+        except (botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as exc:
+            _aws.pop(profile, None)
+            raise NeedLogin(f"No usable AWS credentials{of} ({exc}). {aws_login(profile)}") from None
+    if not creds or not creds.access_key or not creds.secret_key:
+        raise NeedLogin(f"No AWS credentials found{of}. {aws_login(profile)}")
+    return creds.access_key, creds.secret_key, creds.token or None

@@ -12,6 +12,7 @@ import platform
 import re
 import subprocess
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Iterator
@@ -47,10 +48,10 @@ USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
                  "next_question", "send_reasoning", "image_max_bytes",
-                 "context_window", "max_output_tokens", "model_options", "service_tier")
+                 "context_window", "max_output_tokens", "model_options", "service_tier", "aws_profile")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
-                     "max_output_tokens", "image_max_bytes", "model_options", "service_tier")
+                     "max_output_tokens", "image_max_bytes", "model_options", "service_tier", "aws_profile")
 PROJECT_FILES = ("AGENTS.md", "CLAUDE.md")     # per directory, the first that exists
 # Context windows reported by GET /v1/models on the ChatGPT plan, 2026-10-11; the cache in models.json is preferred.
 # Built-in service presets for `freehand login <service>` (label, provider, api_key_env, api_base, default_model).
@@ -93,6 +94,11 @@ SERVICES: dict[str, dict[str, Any]] = {
     "bedrock": {"label": "Amazon Bedrock", "provider": providers.ANTHROPIC, "api_key_env": "AWS_BEARER_TOKEN_BEDROCK",
                 "api_base": "https://bedrock-runtime.{region}.amazonaws.com/anthropic", "region": "us-east-1",
                 "model": "global.anthropic.claude-opus-5-5"},
+    # The same Claude, its requests signed with the person's AWS credentials (auth "aws"): a profile the AWS CLI keeps
+    # signed in (`aws sso login`), so nothing secret is saved; the SDK's Bedrock client takes the bare address.
+    "bedrock-sso": {"label": "Bedrock (AWS sign-in)", "provider": providers.ANTHROPIC, "auth": "aws",
+                    "api_base": "https://bedrock-runtime.{region}.amazonaws.com", "region": "us-east-1",
+                    "model": "global.anthropic.claude-opus-5-5"},
     "bedrock-openai": {"label": "Bedrock (OpenAI API)", "provider": providers.CHAT,
                        "api_key_env": "AWS_BEARER_TOKEN_BEDROCK",
                        "api_base": "https://bedrock-runtime.{region}.amazonaws.com/openai/v1", "region": "us-east-1",
@@ -402,6 +408,8 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
     env = str(providers.key_env(cfg, prov) or "")
     if mode == "google":
         return auth.google_problem()
+    if mode == "aws":
+        return auth.aws_problem()
     if mode == "none" or name == providers.CHAT:
         return None
     if str(cfg.get("api_base") or prov.api_base).rstrip("/") != prov.api_base.rstrip("/"):
@@ -460,6 +468,33 @@ def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSE
             cache["efforts"] = previous["efforts"]
         _atomic_write_json(auth.home() / "models.json", cache)
     return models
+
+
+def bedrock_models(cfg: dict[str, Any], timeout: float = 10) -> list[dict[str, Any]]:
+    """The Claude inference profiles the AWS account of *cfg* (auth "aws") may call in its region. Bedrock Runtime has
+    no model list, so Bedrock's control plane is asked (bedrock:ListInferenceProfiles, one page); anything that stops
+    it is DiscoveryGuidance, as a model ID can always be typed in."""
+    from freehand.connections import DiscoveryGuidance
+    host = urllib.parse.urlsplit(str(cfg.get("api_base") or "")).hostname or ""
+    found = providers.BEDROCK.search(host)
+    typed = "enter a model ID, like global.anthropic.claude-opus-5-5."
+    try:
+        access, secret, token = auth.aws_credentials(cfg.get("aws_profile") or None)
+        import botocore.config
+        import botocore.session
+        client = botocore.session.Session().create_client(
+            "bedrock", region_name=found["region"] if found else None, aws_access_key_id=access,
+            aws_secret_access_key=secret, aws_session_token=token,
+            config=botocore.config.Config(connect_timeout=timeout, read_timeout=timeout, retries={"max_attempts": 1}))
+        listed = client.list_inference_profiles(typeEquals="SYSTEM_DEFINED", maxResults=1000)
+    except auth.AuthError as exc:
+        raise DiscoveryGuidance(str(exc)) from None
+    except Exception as exc:  # noqa: BLE001  (no permission to list, another partition, the network)
+        code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code") or type(exc).__name__
+        raise DiscoveryGuidance(f"Bedrock did not list its models ({code}); {typed}") from None
+    return sorted(({"slug": p["inferenceProfileId"], "display_name": p.get("inferenceProfileName")}
+                   for p in listed.get("inferenceProfileSummaries") or []
+                   if "anthropic.claude-" in str(p.get("inferenceProfileId"))), key=lambda m: m["slug"])
 
 
 def sync_catalog(url: str | None = None, timeout: float = 15.0) -> int:

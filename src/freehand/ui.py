@@ -2616,17 +2616,21 @@ class Interactive:
                            subtitle=("Nothing to sign requests with yet. " if missing else "")
                            + "Pick how the model is reached; /login brings this list back.")
         if pick == 3:
-            other = [k for k in (*cli.KEY_SERVICES, *cli.GOOGLE_SERVICES) if k not in ("openai", "anthropic")]
-            rows = [((cli.KEY_SERVICES.get(k) or cli.GOOGLE_SERVICES[k])[0],
+            signed = {**cli.GOOGLE_SERVICES, **cli.AWS_SERVICES}
+            other = [k for k in (*cli.KEY_SERVICES, *signed) if k not in ("openai", "anthropic")]
+            rows = [((cli.KEY_SERVICES.get(k) or signed[k])[0],
                      str(session.SERVICES.get(k, {}).get("model") or "")) for k in other]
             rows.append(("A gateway or a local server", "LiteLLM, Ollama, vLLM: how to set one up"))
-            got = self.select("Which service?", rows, subtitle="Its API key (for Vertex AI, the project) is asked for "
-                                                               "next; a key is kept in auth.json.")
+            got = self.select("Which service?", rows, subtitle="Its API key (for Vertex AI the project, for an AWS "
+                                                               "sign-in the profile) is asked for next; a key is kept "
+                                                               "in auth.json.")
             if got is None:
                 return not missing
             if got < len(other):
                 if other[got] in cli.GOOGLE_SERVICES:
                     self.login_google(other[got])
+                elif other[got] in cli.AWS_SERVICES:
+                    self.login_aws(other[got])
                 else:
                     self.login_key(other[got], default=True)
                 return self.adopt_credentials()
@@ -2723,6 +2727,39 @@ class Interactive:
         self.say(f"New sessions use {label} in the project {places['project']}{gone}.", "ok")
         if problem:
             self.say(problem, "dim")
+
+    def login_aws(self, service: str) -> None:
+        """Point new sessions at Claude on Bedrock signed with an AWS profile: the profile and the region are asked for,
+        as the AWS CLI keeps the sign-in."""
+        label, provider = cli.AWS_SERVICES[service]
+        if auth.aws_problem() == auth.AWS_INSTALL:
+            self.say(auth.AWS_INSTALL, "dim")
+            return
+        profile = self.ask("AWS profile", "As `aws configure list-profiles` names it; empty for the default "
+                                          "credentials.", default=os.environ.get("AWS_PROFILE", ""))
+        if profile is None:
+            return
+        profile = profile.strip()
+        if profile and not auth.AWS_PROFILE.fullmatch(profile):
+            self.say(f"{profile!r} is not an AWS profile name. Nothing was saved.", "dim")
+            return
+        region = self.ask(f"{label} region", "Where its models are called, like us-east-1 or eu-west-1.",
+                          default=auth.aws_region(profile or None) or session.service_places(service)["region"])
+        if region is None:
+            return
+        problem = session.place_problem("region", region.strip())
+        if problem:
+            self.say(f"{problem} Nothing was saved.", "dim")
+            return
+        extra = {**session.service_settings(service, {"region": region.strip()}), "aws_profile": profile or None}
+        dropped = session.set_default_provider(provider, extra)
+        gone = f" (removed the previous provider's {', '.join(dropped)})" if dropped else ""
+        who = f"the AWS profile {profile}" if profile else "the default AWS credentials"
+        self.say(f"New sessions use {label} with {who}{gone}.", "ok")
+        try:
+            auth.aws_credentials(profile or None)
+        except auth.AuthError as exc:
+            self.say(str(exc), "dim")
 
     def login_key(self, service: str, default: bool = False) -> None:
         """Ask for an API key without showing it and save it in auth.json: it goes from the masked field to the
@@ -3167,6 +3204,8 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
     if cfg.get("auth") == "google":                  # Vertex AI lists no models for its Chat or Claude routes
         raise connections.DiscoveryGuidance(auth.google_problem() or "Vertex AI does not list its models here; enter "
                                             "a model ID, like google/gemini-4-neon or claude-opus-5-5.")
+    if cfg.get("auth") == "aws":
+        return [m["slug"] for m in session.bedrock_models(cfg, timeout=5)]
     official = str(cfg.get("api_base") or "").rstrip("/") == providers.get(providers.RESPONSES).api_base
     if provider == "openai-responses" and official and plan_signs(cfg):
         # Not shortened: the server rotates the refresh token before it answers, so a refresh cut off at 5 s leaves a

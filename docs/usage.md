@@ -53,6 +53,26 @@ first-party harness scoring higher.
 `~/.freehand/auth.json`, which only your account can read; a key in the environment is passed on to commands.
 Every setting is in [config.md](config.md).
 
+### Claude on Amazon Bedrock with an AWS profile
+
+Besides a Bedrock API key (`freehand login bedrock`), Claude on Bedrock takes requests signed with your AWS
+credentials, so nothing secret is saved:
+
+```bash
+pip install 'freehand-ai[bedrock]'           # boto3, which signs the requests (SigV4)
+aws sso login --profile prod
+freehand login bedrock-sso --profile prod    # the region is the profile's; --region names another
+freehand -p 'reply with OK'
+```
+
+Only the profile, the regional address and the model (`global.anthropic.claude-opus-5-5`) go into
+`~/.freehand/config.json` (`"auth": "aws"`, `"aws_profile": "prod"`). botocore reads the credentials and refreshes them
+for as long as the AWS CLI's sign-in lasts; once it has expired, the run stops with
+``Run `aws sso login --profile prod`.`` Without `--profile`, botocore's default chain is used (`AWS_PROFILE`,
+`AWS_ACCESS_KEY_ID`, the machine's role). `freehand models` lists the Claude inference profiles the account may call in
+that region (this needs `bedrock:ListInferenceProfiles`; without it, type a model ID). Bedrock model IDs such as
+`us.anthropic.claude-opus-5-5` get the price, context window and reasoning efforts of the Claude model they name.
+
 ## In a session
 
 The conversation scrolls up: your messages, the model's replies as rendered Markdown, a run of commands as one line
