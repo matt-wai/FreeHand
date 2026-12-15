@@ -1321,7 +1321,7 @@
       const signs = (p) => p.config.provider === "copilot" || p.config.auth === "chatgpt"
         || (serviceOf(p)?.id === "chatgpt");
       const state = (p) => p.credential?.ready ? ["ok", tr("Ready", "可以使用")]
-        : signs(p) || p.config.auth === "google" ? ["warn", tr("Needs you to sign in", "需要登录")]
+        : signs(p) || ["google", "aws"].includes(p.config.auth) ? ["warn", tr("Needs you to sign in", "需要登录")]
           : ["warn", tr("Needs an API key", "需要 API 密钥")];
       const save = async (p, change, key = null) => {
         await post("connection", { id: p.id, name: p.name, config: { ...p.config, ...change }, key });
@@ -1439,6 +1439,13 @@
             p.credential?.ready ? tr("Found on this computer.", "已在本机找到。")
               : tr("Run `gcloud auth application-default login`, and install freehand-ai[vertex].",
                 "请运行 `gcloud auth application-default login`，并安装 freehand-ai[vertex]。"));
+          // Bedrock with an AWS profile: the AWS CLI keeps the sign-in (`freehand login bedrock-sso --profile NAME`)
+          const profile = p.config.aws_profile;
+          if (p.config.auth === "aws") return sub(tr("AWS sign-in", "AWS 登录"),
+            (profile ? tr(`Profile ${profile}. `, `配置文件 ${profile}。`) : "")
+            + (p.credential?.ready ? tr("Run `aws sso login` when it expires.", "过期时请运行 `aws sso login`。")
+              : tr("Install freehand-ai[bedrock], then run `aws sso login`.",
+                "请安装 freehand-ai[bedrock]，然后运行 `aws sso login`。")));
           const box = textBox("", "password", tr("Paste your API key", "粘贴 API 密钥"));
           box.autocomplete = "new-password";
           box.setAttribute("aria-label", "API key");
@@ -1711,7 +1718,8 @@
               : ["ollama", "lmstudio"].includes(preset.id) ? tr("Runs on this computer", "在本机运行")
                 : preset.id === "custom" ? tr("Any compatible endpoint", "任意兼容接口")
                   : preset.config.auth === "google" ? tr("Google Cloud sign-in, no key", "Google Cloud 登录，无需密钥")
-                    : tr("API key", "API 密钥");
+                    : preset.config.auth === "aws" ? tr("AWS sign-in, no key", "AWS 登录，无需密钥")
+                      : tr("API key", "API 密钥");
             const words = el("span", "words");
             words.append(el("b", "", preset.id === "chatgpt" ? "ChatGPT" : preset.name.replace(/ \(local\)$/, "")),
               el("span", "", hint));
@@ -1788,6 +1796,10 @@
         // Vertex AI: no key; requests are signed with the Google Cloud sign-in Google's own tools keep
         if (config.auth === "google") rows.push(card(tr("Google Cloud sign-in", "Google Cloud 登录"),
           preset.signin || tr("Found on this computer; requests are signed with it.", "已在本机找到，请求将用它签名。")));
+        if (config.auth === "aws") rows.push(card(tr("AWS sign-in", "AWS 登录"), preset.signin
+          || tr("Requests are signed with your default AWS credentials; `freehand login bedrock-sso --profile NAME` "
+            + "picks a profile.", "请求将用默认 AWS 凭证签名；"
+            + "`freehand login bedrock-sso --profile NAME` 可指定配置文件。")));
         let asDefault = true;
         rows.push(card(tr("Use for new conversations", "用于新会话"), "", toggle(true, (on) => { asDefault = on; },
           tr("Use for new conversations", "用于新会话"))));
@@ -2085,7 +2097,7 @@
       provider.setAttribute("aria-label", "Protocol");
       const authentication = select([["auto", tr("Automatic", "自动")], ["api_key", tr("API key", "API 密钥")],
         ["chatgpt", tr("ChatGPT sign-in", "ChatGPT 登录")], ["google", tr("Google Cloud sign-in", "Google Cloud 登录")],
-        ["none", tr("No authentication", "无需认证")]],
+        ["aws", tr("AWS sign-in", "AWS 登录")], ["none", tr("No authentication", "无需认证")]],
       values.auth || "auto");
       authentication.setAttribute("aria-label", "Authentication");
       const fields = {};

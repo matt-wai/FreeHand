@@ -504,11 +504,14 @@ class Hub:
             rows.append({"id": name, "label": label, "name": session.SERVICES[name]["label"], "present": bool(source),
                          "source": source, "detail": env, "provider": prov,
                          "primary": name in ("openai", "anthropic")})
-        google = auth.google_problem() is None                  # Vertex AI: the Google Cloud sign-in, no key
+        # Vertex AI and Bedrock: the Google Cloud or AWS sign-in their own CLI keeps, no key
+        signed = {"google": (auth.google_problem() is None, "Google Cloud sign-in"),
+                  "aws": (auth.aws_problem() is None, "AWS sign-in")}
         for name, spec in session.SERVICES.items():
-            if spec.get("auth") == "google":
-                rows.append({"id": name, "label": spec["label"], "name": spec["label"], "present": google,
-                             "source": "sign-in" if google else "", "detail": "Google Cloud sign-in",
+            if spec.get("auth") in signed:
+                present, detail = signed[spec["auth"]]
+                rows.append({"id": name, "label": spec["label"], "name": spec["label"], "present": present,
+                             "source": "sign-in" if present else "", "detail": detail,
                              "provider": spec["provider"], "primary": False})
         return rows
 

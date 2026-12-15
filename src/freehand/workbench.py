@@ -242,7 +242,10 @@ def validate_advanced(values: dict) -> None:
             from freehand.runtime import providers
             require(value in providers.PROVIDERS, "Unknown provider.")
         elif key == "auth":
-            require(value in ("auto", "chatgpt", "api_key", "google", "none"), "Unknown authentication method.")
+            require(value in ("auto", "chatgpt", "api_key", "google", "aws", "none"), "Unknown authentication method.")
+        elif key == "aws_profile":
+            from freehand.runtime import auth
+            require(isinstance(value, str) and auth.AWS_PROFILE.fullmatch(value), "Name an AWS profile.")
         elif key == "api_key_env":
             require(isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value),
                     "Choose the environment variable containing the API key.")

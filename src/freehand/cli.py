@@ -48,6 +48,8 @@ KEY_SERVICES = {
 # services that take the person's Google Cloud sign-in instead of a key: `login` only names the project
 GOOGLE_SERVICES = {"vertex": ("Google Vertex AI", providers.CHAT),
                    "vertex-claude": ("Vertex AI Claude", providers.ANTHROPIC)}
+# services signed with the person's AWS credentials: `login` only names the profile and the region
+AWS_SERVICES = {"bedrock-sso": ("Bedrock (AWS sign-in)", providers.ANTHROPIC)}
 UNTRUSTED_HEADLESS = ("This folder is not trusted, so its AGENTS.md and project skills are left out. To load them, "
                       "run `freehand` here once and trust the folder.")
 CHECK_TASK = ("This is a connectivity check of the Freehand harness. Call the bash tool with command "
@@ -175,6 +177,38 @@ def login_google(args: argparse.Namespace) -> int:
     return 0
 
 
+def login_aws(args: argparse.Namespace) -> int:
+    """Point new sessions at Claude on Bedrock, signed with an AWS profile's credentials. Only the profile and the
+    region are saved: the AWS CLI keeps the sign-in (`aws sso login`) and botocore refreshes it."""
+    from freehand import session
+    label, provider = AWS_SERVICES[args.service]
+    if auth.aws_problem() == auth.AWS_INSTALL:
+        print(auth.AWS_INSTALL, file=sys.stderr)
+        return 1
+    try:
+        profile = (args.profile or read_line("AWS profile", os.environ.get("AWS_PROFILE", ""))).strip()
+        if profile and not auth.AWS_PROFILE.fullmatch(profile):
+            print(f"{profile!r} is not an AWS profile name.", file=sys.stderr)
+            return 1
+        args.region = args.region or auth.aws_region(profile or None)
+        places = ask_places(args, label)
+    except KeyboardInterrupt:
+        print()
+        return 1
+    if places is None:
+        return 1
+    extra = {**session.service_settings(args.service, places), "aws_profile": profile or None}
+    dropped = session.set_default_provider(provider, extra)
+    who = f"the AWS profile {profile}" if profile else "the default AWS credentials"
+    print(f"New sessions use {label} with {who} in {places['region']}" + (
+        f" (removed the previous provider's {', '.join(dropped)} from {session.settings_path()})." if dropped else "."))
+    try:
+        auth.aws_credentials(profile or None)
+    except auth.AuthError as exc:
+        print(exc, file=sys.stderr)
+    return 0
+
+
 def login_key(args: argparse.Namespace, label: str, provider: str | None, name: str) -> int:
     from freehand import session
     preset = {} if args.key_env else session.SERVICES.get(args.service) or {}
@@ -268,6 +302,8 @@ def cmd_login(args: argparse.Namespace) -> int:
         return login_copilot(args)
     if args.service in GOOGLE_SERVICES and not args.key_env:
         return login_google(args)
+    if args.service in AWS_SERVICES and not args.key_env:
+        return login_aws(args)
     target = key_target(args)
     if target:
         return login_key(args, *target)
@@ -357,10 +393,14 @@ def cmd_status(args: argparse.Namespace) -> int:
     if copilot_ready:
         print("GitHub Copilot: configured (official runtime verifies credentials when used).")
     settings = session.load_settings()
+    aws = settings.get("auth") == "aws"
+    if aws:
+        print(f"AWS profile: {settings.get('aws_profile') or 'the default credentials'} "
+              "(the AWS CLI keeps its sign-in)")
     print(f"Provider of new sessions: {settings.get('provider') or providers.RESPONSES}"
           + (" (through the gateway in config.json)" if session.gateway() else ""))
     print(f"Credentials: {store.path}")
-    return 0 if signed_in or found or copilot_ready else 1
+    return 0 if signed_in or found or copilot_ready or aws else 1
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -399,7 +439,10 @@ def cmd_models(args: argparse.Namespace) -> int:
         print('This provider has no address of its own: set "api_base" in config.json.', file=sys.stderr)
         return 1
     try:
-        if name == providers.RESPONSES and not gw and auth.Store().has_login():
+        if mine and not gw and settings.get("auth") == "aws":
+            models = [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
+                      for m in session.bedrock_models(settings)]
+        elif name == providers.RESPONSES and not gw and auth.Store().has_login():
             # Not shortened: the server rotates the refresh token before it answers, so a refresh cut off at 5 s
             # leaves a retired token behind and the next refresh signs the person out.
             token = auth.Store().access_token()
@@ -1230,9 +1273,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("login", help="Continue with ChatGPT (your ChatGPT plan), or save an API key: "
                                      "`login openai`, `login anthropic`, or sign in with `login copilot`")
     p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES,
-                                                                     *GOOGLE_SERVICES],
+                                                                     *GOOGLE_SERVICES, *AWS_SERVICES],
                    help="chatgpt (the default) signs in through the browser; openai and anthropic ask for an API key; "
-                        "vertex and vertex-claude use the Google Cloud sign-in")
+                        "vertex and vertex-claude use the Google Cloud sign-in; bedrock-sso an AWS profile")
     p.add_argument("--key-env", metavar="NAME", help="save a key under this variable's name instead, for a gateway "
                    'or another service that config.json names with "api_key_env"')
     p.add_argument("--default", action="store_true", help="make this the provider of new sessions")
@@ -1240,6 +1283,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--resource", help="the resource name in an Azure service's address (azure, azure-claude)")
     p.add_argument("--deployment", help="the deployment name an Azure service calls the model by")
     p.add_argument("--project", help="the Google Cloud project of a Vertex AI service (default GOOGLE_CLOUD_PROJECT)")
+    p.add_argument("--profile", help="bedrock-sso: the AWS profile whose credentials sign requests "
+                   "(default AWS_PROFILE; its region is the default --region)")
     p.add_argument("--new-account", action="store_true", help="register another ChatGPT account")
     p.add_argument("--port", type=int, default=auth.DEFAULT_PORT, help="local callback port (default 1455)")
     p.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening a browser")
