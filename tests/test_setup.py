@@ -253,6 +253,28 @@ def test_max_cost_usd_in_the_settings_stops_new_sessions(tmp_path, monkeypatch, 
     assert result["status"] == "stopped_max_cost" and len(srv.requests) == 1
 
 
+@pytest.mark.parametrize("flag, calls", [([], 2), (["--max-turns", "1"], 1)])
+def test_max_turns_from_the_settings_or_the_command_line_caps_a_headless_run(tmp_path, monkeypatch, capsys, flag,
+                                                                             calls):
+    session.save_setting("max_turns", 2)
+    assert session.new_config(tmp_path, interactive=False)["max_turns"] == 2
+    assert session.new_config(tmp_path, interactive=True)["max_turns"] is None    # a person can stop it any time
+    srv = FakeResponses([[call("bash", k, command="true")] for k in range(1, 4)] + [[say("done")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        monkeypatch.chdir(tmp_path)
+        cli.main([*flag, "-p", "a task", "--json"])
+    finally:
+        srv.close()
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert (result["status"], result["summary"]) == ("stopped_max_turns", f"max_turns={calls} reached")
+    assert len(srv.requests) == calls
+    with pytest.raises(SystemExit):
+        cli.main(["--max-turns", "0", "-p", "a task"])
+    assert "--max-turns: must be 1 or more" in capsys.readouterr().err
+    assert cli.first_message(["--max-turns", "3", "fix it"], set()) == (["--max-turns", "3"], "fix it")
+
+
 @pytest.mark.parametrize("previous_calls", [1, 2, 3])
 def test_print_mode_resume_gets_a_full_max_turns_budget(tmp_path, monkeypatch, capsys, previous_calls):
     script = [[call("bash", k, command="true")] for k in range(1, previous_calls)]
