@@ -2391,9 +2391,20 @@ class Interactive:
         grid.add_row("Tokens", f"in {m['input_tokens']:,}{cached} · out {m['output_tokens']:,}" +
                      (f" · {cost_text(self.agent)}" if cost_text(self.agent) else ""))
         servers = len(mcp.servers(session.load_settings()))
-        skills = len(session.skills(self.cwd, cfg.get("project_instructions", True) is not False))
+        trusted = cfg.get("project_instructions", True) is not False
+        skills = len(session.skills(self.cwd, trusted))
+        files, rules = session.instructions(self.cwd, trusted)
+        here = self.cwd.resolve()
+
+        def shown(f: dict[str, Any]) -> str:
+            path = Path(f["path"])
+            name = str(path.relative_to(here)) if path.is_relative_to(here) else short_path(path)
+            return name + (f" (+{len(f['imports'])} imported)" if f["imports"] else "")
+        if files:
+            grid.add_row("Instructions", " · ".join(map(shown, files)))
         grid.add_row("Extras", f"{servers} MCP server{'s' * (servers != 1)} (/mcp) · "
-                               f"{skills} skill{'s' * (skills != 1)} (/skills)")
+                               f"{skills} skill{'s' * (skills != 1)}"
+                               + (f" · {len(rules)} rule{'s' * (len(rules) != 1)}" if rules else "") + " (/skills)")
         grid.add_row("Session", short_path(self.dir))
         self.renderer.info(grid)
 
@@ -2550,13 +2561,18 @@ class Interactive:
             else:
                 self.say("Your edits are sent with the next message (an invalid edit is reported and ignored).", "dim")
         elif cmd == "/skills":
-            found = session.skills(self.cwd, self.agent.cfg.get("project_instructions", True) is not False)
+            trusted = self.agent.cfg.get("project_instructions", True) is not False
+            found = session.skills(self.cwd, trusted)
+            rules = session.instructions(self.cwd, trusted)[1]
             grid = Table.grid(padding=(0, 2))
             grid.add_column(style="accent", no_wrap=True)
             grid.add_column(style="dim")
             for s in found:
                 grid.add_row(s["name"], s["description"])
-            self.renderer.info(grid if found else Text("No skills: `freehand skills` says where they go.", style="dim"))
+            for r in rules:
+                grid.add_row(f"{r['name']} (rule)", r["description"])
+            self.renderer.info(grid if found or rules else
+                               Text("No skills: `freehand skills` says where they go.", style="dim"))
         elif cmd == "/new":
             self.open(session.create(self.cwd, interactive=True, overrides={**self.overrides, **self.permissions()}))
             self.forget_inputs()

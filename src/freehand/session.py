@@ -53,6 +53,8 @@ RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
                      "max_output_tokens", "image_max_bytes", "model_options", "service_tier", "aws_profile")
 PROJECT_FILES = ("AGENTS.md", "CLAUDE.md")     # per directory, the first that exists
+IMPORT = re.compile(r"@(\S+)")                 # a line of an instructions file that is only `@path` (Claude Code's)
+IMPORT_DEPTH = 5
 # Context windows reported by GET /v1/models on the ChatGPT plan, 2026-10-11; the cache in models.json is preferred.
 # Built-in service presets for `freehand login <service>` (label, provider, api_key_env, api_base, default_model).
 SERVICES: dict[str, dict[str, Any]] = {
@@ -1005,18 +1007,20 @@ def set_trust(cwd: Path, trusted: bool) -> None:
         write_settings(data)
 
 
-def project_files(cwd: Path) -> list[Path]:
-    """AGENTS.md (or CLAUDE.md) from the repository root down to cwd, outermost first."""
+def project_dirs(cwd: Path) -> list[Path]:
+    """The repository root down to cwd, outermost first."""
     cwd = cwd.resolve()
     root = git_root(cwd) or cwd
-    dirs = [cwd] + [p for p in cwd.parents if root == p or root in p.parents]
-    found = []
-    for d in reversed(dirs):
-        for name in PROJECT_FILES:
-            if (d / name).is_file():
-                found.append(d / name)
-                break
-    return found
+    return [*reversed([p for p in cwd.parents if root == p or root in p.parents]), cwd]
+
+
+def project_file(d: Path) -> Path | None:
+    return next((d / name for name in PROJECT_FILES if (d / name).is_file()), None)
+
+
+def project_files(cwd: Path) -> list[Path]:
+    """AGENTS.md (or CLAUDE.md) from the repository root down to cwd, outermost first."""
+    return [f for f in map(project_file, project_dirs(cwd)) if f]
 
 
 def environment(cwd: Path) -> str:
@@ -1035,6 +1039,89 @@ def user_file() -> Path | None:
     """The person's own instructions for every session: AGENTS.md in $FREEHAND_HOME."""
     f = auth.home() / "AGENTS.md"
     return f if f.is_file() else None
+
+
+def user_home() -> Path:
+    """Where Claude Code, Cursor and the Agent Skills tools keep the person's own skills and MCP servers."""
+    return Path.home()
+
+
+def read_instructions(f: Path, seen: set[Path], limit: int, depth: int = 0) -> tuple[str, list[Path]]:
+    """*f*'s text (a Cursor rule's without its frontmatter), each line that is only `@path` replaced by that file's
+    text as Claude Code imports it: relative to *f*, up to IMPORT_DEPTH files deep. A line naming no file, a file
+    already given (in *seen*, which collects them) or a line in a code block is left as written. Also returns the
+    files imported."""
+    seen.add(f.resolve())
+    with open(f, encoding="utf-8", errors="replace") as fh:
+        text = fh.read(limit + 1)
+    if f.suffix == ".mdc":
+        text = without_front_matter(text)
+    out: list[str] = []
+    imported: list[Path] = []
+    fence = False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        m = None if fence or depth >= IMPORT_DEPTH else IMPORT.fullmatch(line.strip())
+        if m:
+            target = user_home() / m[1][2:] if m[1].startswith("~/") else f.parent / m[1]
+            try:
+                if target.is_file() and target.resolve() not in seen:
+                    sub, more = read_instructions(target, seen, limit, depth + 1)
+                    out.append(sub.strip("\n"))
+                    imported += [target, *more]
+                    continue
+            except (OSError, ValueError):
+                pass
+        out.append(line)
+    return "\n".join(out), imported
+
+
+def cursor_rules(d: Path) -> list[dict[str, Any]]:
+    """The Cursor rules of directory *d* (.cursor/rules/**/*.mdc): name, description, path and whether it always
+    applies (`alwaysApply: true`). Cursor offers the model a rule with a description to read when it is relevant;
+    one with neither is used only when the person names it."""
+    root = d / ".cursor" / "rules"
+    found = []
+    for f in sorted(root.rglob("*.mdc")) if root.is_dir() else []:
+        try:
+            meta = front_matter(f.read_text(encoding="utf-8", errors="replace")[:8000])
+        except OSError:
+            continue
+        found.append({"name": f.stem, "description": " ".join((meta.get("description") or "").split())[:500],
+                      "path": str(f), "always": (meta.get("alwaysApply") or "").lower() == "true"})
+    return found
+
+
+def instructions(cwd: Path, project: bool = True, max_chars: int = 40000
+                 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The instruction files a session started in *cwd* is given, in order: the person's own AGENTS.md, then for each
+    directory from the repository root down to cwd its AGENTS.md (or CLAUDE.md) and its Cursor rules that always
+    apply. Each has its tag, path, text (imports put in, cut at *max_chars*) and the files it imports; a file is
+    given once, however many name it. Also the Cursor rules to be read on demand, as skills are. *project* False
+    leaves the project's out."""
+    seen: set[Path] = set()
+    mine = user_file()
+    todo = [(mine, "user_instructions")] if mine else []
+    offered = []
+    for d in project_dirs(cwd) if project else []:
+        own, rules = project_file(d), cursor_rules(d)
+        todo += [(own, "project_instructions")] if own else []
+        todo += [(Path(r["path"]), "project_instructions") for r in rules if r["always"]]
+        offered += [r for r in rules if not r["always"] and r["description"]]
+    files = []
+    for f, tag in todo:
+        if f.resolve() in seen:
+            continue
+        try:
+            text, imported = read_instructions(f, seen, max_chars)
+        except OSError:
+            continue
+        if len(text) > max_chars:
+            text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
+        if text.strip():
+            files.append({"tag": tag, "path": str(f), "text": text.strip(), "imports": [str(p) for p in imported]})
+    return files, [r for r in offered if Path(r["path"]).resolve() not in seen]
 
 
 def front_matter(text: str) -> dict[str, str]:
@@ -1059,13 +1146,27 @@ def front_matter(text: str) -> dict[str, str]:
     return out
 
 
+def without_front_matter(text: str) -> str:
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":
+        for i, line in enumerate(lines[1:], 1):
+            if line.strip() == "---":
+                return "\n".join(lines[i + 1:])
+    return text
+
+
+SKILL_PLACES = (".claude", ".cursor", ".agents")
+
+
 def skill_dirs(cwd: Path, project: bool = True) -> list[Path]:
-    """Where skills are looked for: the person's own, then (in a folder they trust) the repository's and cwd's."""
-    dirs = [auth.home() / "skills"]
+    """Where skills are looked for, a later directory's replacing an earlier one's of the same name: the person's own
+    (Claude Code's, Cursor's, the Agent Skills' in their home, then Freehand's), then (in a folder they trust) the
+    repository's and cwd's, in the same order."""
+    dirs = [user_home() / place / "skills" for place in SKILL_PLACES] + [auth.home() / "skills"]
     if project:
         cwd = cwd.resolve()
         for base in dict.fromkeys([git_root(cwd) or cwd, cwd]):
-            dirs += [base / ".agents" / "skills", base / ".freehand" / "skills"]
+            dirs += [base / place / "skills" for place in (*SKILL_PLACES, ".freehand")]
     return dirs
 
 
@@ -1094,18 +1195,14 @@ def _model_invocation(value: str | None) -> bool:
 def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
                   mcp_names: list[str] | None = None) -> str:
     """Environment and instructions, sent once at the start of a session as part of the first message: the person's
-    own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
-    folder the person does not trust, whose AGENTS.md and skills are then left out.
+    own AGENTS.md, the project's (with its imports and the Cursor rules that always apply), where the skills and the
+    other Cursor rules are, and which MCP servers there are. *project* is False in a folder the person does not
+    trust, whose instructions, rules and skills are then left out.
     Nothing is added for what is not there, so a session without these files starts as it always did."""
     parts = [f"<environment>\n{environment(cwd)}\n</environment>"]
-    mine = user_file()
-    for f, tag in ([(mine, "user_instructions")] if mine else []) + [
-            (f, "project_instructions") for f in (project_files(cwd) if project else [])]:
-        text = f.read_text(encoding="utf-8", errors="replace")
-        if len(text) > max_chars:
-            text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
-        parts.append(f'<{tag} path="{f}">\n{text.strip()}\n</{tag}>')
-    listed = [s for s in skills(cwd, project) if s["model_invocation"]]
+    files, rules = instructions(cwd, project, max_chars)
+    parts += [f'<{f["tag"]} path="{f["path"]}">\n{f["text"]}\n</{f["tag"]}>' for f in files]
+    listed = [s for s in skills(cwd, project) if s["model_invocation"]] + rules
     if listed:
         rows = "\n".join(f"- {s['name']}: {s['description']} ({s['path']})" for s in listed)
         parts.append("<skills>\nInstructions the person keeps for particular kinds of task, one file each. Read a "

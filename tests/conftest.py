@@ -93,6 +93,8 @@ def isolated_home(tmp_path, monkeypatch):
     for key in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
                 "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(key, raising=False)
+    # nor the person's skills and MCP servers of Claude Code, Cursor and the like
+    monkeypatch.setattr("freehand.session.user_home", lambda: tmp_path / "user-home")
     # naming a session takes a model call of its own, which scripted fake servers do not expect; tests of it turn it on
     monkeypatch.setattr("freehand.session.auto_titles", lambda: False)
     # nor a model list fetched ahead of a picker (the tests of it turn it on); each test starts with none kept
