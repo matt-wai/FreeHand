@@ -32,6 +32,7 @@ INSTALL_TIMEOUT_S = 300
 CACHE_S = 60                    # the page may be opened often; the service is asked at most this often
 CODEX_INSTALL = "npm install -g @openai/codex"
 CODEX_LOGIN = "codex login"
+CODEX_PLACES = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"))     # npm's global programs, off a short PATH
 
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _lock = threading.Lock()
@@ -43,7 +44,7 @@ def find_codex() -> str | None:
     found = shutil.which("codex")
     if found:
         return found
-    places = [Path.home() / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    places = [Path.home() / ".local" / "bin", *CODEX_PLACES]
     node = shutil.which("node")
     if node:
         places.insert(0, Path(os.path.realpath(node)).parent)

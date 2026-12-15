@@ -96,6 +96,7 @@ def test_install_runs_the_fixed_npm_command_only_when_confirmed(client, tmp_path
     npm.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setattr(limits.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(limits, "CODEX_PLACES", ())     # a Codex installed on this machine is not the one missing here
     limits._cache.clear()
     assert limits.read("chatgpt")["can_install"] is True
     post = test_workbench.post
@@ -105,6 +106,17 @@ def test_install_runs_the_fixed_npm_command_only_when_confirmed(client, tmp_path
     assert post(client, "limits-install", service="chatgpt", confirm=True)[1]["ok"] is True
     assert log.read_text() == "install -g @openai/codex"
     assert limits.find_codex() == str(bin_dir / "codex") and "chatgpt" not in limits._cache
+
+
+def test_a_codex_off_the_short_desktop_path_is_found_where_npm_puts_it(tmp_path, monkeypatch):
+    place = tmp_path / "global-bin"
+    place.mkdir()
+    (place / "codex").write_text("#!/bin/sh\n", encoding="utf-8")
+    (place / "codex").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(limits.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(limits, "CODEX_PLACES", (place,))
+    assert limits.find_codex() == str(place / "codex")
 
 
 def test_the_sidebar_names_the_service_in_use(monkeypatch, tmp_path):
