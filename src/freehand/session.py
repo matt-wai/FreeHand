@@ -1053,7 +1053,7 @@ def read_instructions(f: Path, seen: set[Path], limit: int, depth: int = 0) -> t
     already given (in *seen*, which collects them) or a line in a code block is left as written. Also returns the
     files imported."""
     seen.add(f.resolve())
-    with open(f, encoding="utf-8", errors="replace") as fh:
+    with f.open(encoding="utf-8", errors="replace") as fh:
         text = fh.read(limit + 1)
     if f.suffix == ".mdc":
         text = without_front_matter(text)
@@ -1116,8 +1116,8 @@ def instructions(cwd: Path, project: bool = True, max_chars: int = 40000
             continue
         try:
             text, imported = read_instructions(f, seen, max_chars)
-        except OSError:
-            continue
+        except OSError as exc:
+            text, imported = f"[could not read this file: {exc.strerror or type(exc).__name__}]", []
         if len(text) > max_chars:
             text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
         if text.strip():
