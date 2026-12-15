@@ -160,6 +160,45 @@ def test_the_banner_does_not_name_a_key_that_is_not_sent(tmp_path, keys, overrid
     assert ui.plan_text(agent) == shown
 
 
+@pytest.mark.parametrize("where", ["environment", "saved", "saved by an older version"])
+def test_a_key_with_a_line_ending_is_sent_without_it(tmp_path, monkeypatch, isolated_home, where):
+    monkeypatch.delenv("OTHER_API_KEY", raising=False)
+    if where == "environment":
+        monkeypatch.setenv("OTHER_API_KEY", f" {OTHER}\r\n")
+    elif where == "saved":
+        auth.Store().set_api_key("OTHER_API_KEY", f"{OTHER}\r\n")
+        assert json.loads((isolated_home / "auth.json").read_text())["api_keys"]["OTHER_API_KEY"] == OTHER
+    else:
+        isolated_home.mkdir(parents=True, exist_ok=True)
+        (isolated_home / "auth.json").write_text(json.dumps({"api_keys": {"OTHER_API_KEY": f"{OTHER}\r\n"}}))
+    srv = FakeChat([{"content": "ok"}])
+    try:
+        _d, result = turn(tmp_path, provider="openai-chat", api_base=srv.url, model="m", api_key_env="OTHER_API_KEY")
+    finally:
+        srv.close()
+    assert result == ("replied", "ok") and srv.headers[0]["authorization"] == f"Bearer {OTHER}"
+
+
+def test_a_key_that_cannot_go_in_a_header_is_refused_by_name_and_never_printed(tmp_path, monkeypatch, capsys,
+                                                                               isolated_home):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OTHER_API_KEY", f"{OTHER}\r\nX-Injected: 1")
+    srv = FakeChat([{"content": "ok"}])
+    try:
+        rc = cli.main(["--provider", "openai-chat", "--api-base", srv.url, "--model", "m",
+                       "--api-key-env", "OTHER_API_KEY", "-p", "hi"])
+    finally:
+        srv.close()
+    out, err = capsys.readouterr()
+    assert rc != 0 and not srv.requests
+    assert "OTHER_API_KEY" in err and "HTTP header" in err and "Traceback" not in err
+    assert OTHER not in out + err
+    assert not [p for p in isolated_home.rglob("*") if p.is_file() and OTHER.encode() in p.read_bytes()]
+    with pytest.raises(auth.NeedLogin, match="OTHER_API_KEY") as caught:
+        ui._fetch_models({"provider": providers.CHAT, "api_base": srv.url, "api_key_env": "OTHER_API_KEY"})
+    assert OTHER not in str(caught.value)
+
+
 def test_a_key_typed_for_another_address_is_not_saved_over_the_openai_key(keys):
     auth.Store().set_api_key("OPENAI_API_KEY", OPENAI)
     custom = {"provider": "openai-chat", "api_base": "https://models.example/v1", "model": "some-model"}

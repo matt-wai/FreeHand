@@ -1931,13 +1931,24 @@ def key_env(cfg: dict[str, Any], provider: Any) -> str | None:
 
 def api_key(env_name: str | None) -> str | None:
     """The key named *env_name*: from the environment, else the one saved under that name with `freehand login
-    <provider>` (auth.json)."""
+    <provider>` (auth.json). Without the whitespace around it: a key read from a file keeps its line ending."""
     if not env_name:
         return None
-    if os.environ.get(env_name):
-        return os.environ[env_name]
-    try:
-        return _auth.Store().api_keys().get(env_name)
-    except Exception:  # noqa: BLE001  (a task container without a home directory: there is nothing saved to find)
-        return None
+    value = (os.environ.get(env_name) or "").strip()
+    if not value:
+        try:
+            value = (_auth.Store().api_keys().get(env_name) or "").strip()
+        except Exception:  # noqa: BLE001  (a task container without a home directory: there is nothing saved to find)
+            return None
+    return value or None
+
+
+def request_key(env_name: str | None) -> str | None:
+    """api_key, for a request. A key that cannot go in an HTTP header is refused here, by the variable's name:
+    http.client and httpx would refuse it too, with the whole header, the key in it, in their error."""
+    key = api_key(env_name)
+    if key and not (key.isascii() and key.isprintable()):
+        raise _auth.NeedLogin(f"the API key in {env_name} contains characters not allowed in an HTTP header "
+                              "(such as a line break inside it); set it again")
+    return key
 

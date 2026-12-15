@@ -449,7 +449,7 @@ def cmd_models(args: argparse.Namespace) -> int:
             models = auth.list_models(token, base)
             session.refresh_models(token, base, timeout=5)
         else:
-            key = providers.api_key(env)
+            key = providers.request_key(env)
             if not key and base.rstrip("/") == prov.api_base.rstrip("/"):
                 print(session.credentials_problem({"provider": name}) or f"Set {env}.", file=sys.stderr)
                 return 1
@@ -534,7 +534,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             return 1
         base = str(cfg.get("api_base") or "")
         env = str(cfg.get("api_key_env") or "")
-        key = providers.api_key(env)
+        try:
+            key = providers.request_key(env)
+        except auth.NeedLogin as exc:
+            print(exc, file=sys.stderr)
+            return 1
         print(f"Freehand {__version__} check: {prov_name} at {base}")
         slugs = []
         try:

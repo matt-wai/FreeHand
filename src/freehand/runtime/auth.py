@@ -199,7 +199,7 @@ class Store:
             if value is None:
                 keys.pop(name)
             else:
-                keys[name] = value
+                keys[name] = value.strip()
             data["api_keys"] = keys
             self.save(data)
             return True
