@@ -29,7 +29,7 @@ replaced by defaults and never written over.
 | `model` | a model name | `gpt-6.1-sol`, or `claude-opus-5-5` with `anthropic` | written by `/model`; `--model` overrides it |
 | `reasoning_effort` | `low`, `medium`, `high`, `xhigh`, `max` | `high` | written by `/effort`; `--effort` overrides it |
 | `service_tier` | a tier name or `null` | none | `openai-responses` only: explicit processing tier; unset omits it |
-| `api_base` | a URL | the provider's own | where requests go; the OpenAI ones include `/v1` |
+| `api_base` | a URL | the provider's own | where requests go; the OpenAI ones include `/v1`. Redirects are not followed, since the key is for this address only: give the address a redirect names |
 | `api_key_env` | a variable name | the provider's own, at its own address | which key signs requests (see below) |
 | `auth` | `auto`, `chatgpt`, `api_key`, `google`, `aws`, `none` | `auto` | `auto` uses the ChatGPT sign-in when there is one, else the key; `google` and `aws` sign with the Google Cloud or AWS sign-in (Vertex AI, Bedrock) |
 | `aws_profile` | an AWS profile name or `null` | `null` | `auth: aws` only: whose credentials sign Bedrock requests; `null` is botocore's default chain ([usage](usage.md#claude-on-amazon-bedrock-with-an-aws-profile)) |
@@ -41,6 +41,8 @@ replaced by defaults and never written over.
 | `unbounded_connection_retries` | boolean | `true` | keep waiting for a lost remote network until stopped |
 | `stream_idle_timeout_ms` | milliseconds | `300000` | timeout waiting for response data; a connection that sends only keep-alives gets four times as long |
 | `retry_budget_s` | seconds or `null` | `null` | optional cap on accumulated retry waits, excluding request time |
+| `max_turns` | a number or `null` | `1000` | headless runs only: the most model calls for one run or message; `--max-turns` overrides it. Interactive sessions have no cap |
+| `max_cost_usd` | dollars or `null` | `null` | a session stops (`stopped_max_cost`) once its total cost reaches this; only a model with a known price has a cost |
 | `gateway` | an object | none | one service for several model families: see [gateway.md](gateway.md) |
 | `mcp_servers` | `{"<name>": {...}}` | none | MCP servers, written by `freehand mcp add` and `freehand mcp import`: see [MCP servers](usage.md#mcp-servers) |
 

@@ -48,7 +48,8 @@ USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
                  "next_question", "send_reasoning", "image_max_bytes",
-                 "context_window", "max_output_tokens", "model_options", "service_tier", "aws_profile")
+                  "context_window", "max_output_tokens", "model_options", "service_tier", "aws_profile",
+                  "max_cost_usd", "max_turns")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
                      "max_output_tokens", "image_max_bytes", "model_options", "service_tier", "aws_profile")
@@ -1052,7 +1053,7 @@ def read_instructions(f: Path, seen: set[Path], limit: int, depth: int = 0) -> t
     already given (in *seen*, which collects them) or a line in a code block is left as written. Also returns the
     files imported."""
     seen.add(f.resolve())
-    with open(f, encoding="utf-8", errors="replace") as fh:
+    with f.open(encoding="utf-8", errors="replace") as fh:
         text = fh.read(limit + 1)
     if f.suffix == ".mdc":
         text = without_front_matter(text)
@@ -1115,8 +1116,8 @@ def instructions(cwd: Path, project: bool = True, max_chars: int = 40000
             continue
         try:
             text, imported = read_instructions(f, seen, max_chars)
-        except OSError:
-            continue
+        except OSError as exc:
+            text, imported = f"[could not read this file: {exc.strerror or type(exc).__name__}]", []
         if len(text) > max_chars:
             text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
         if text.strip():

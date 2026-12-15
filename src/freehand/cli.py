@@ -66,7 +66,7 @@ def reasoning_round_trip(token: str, model: str, api_base: str) -> tuple[bool, s
         req = urllib.request.Request(f"{api_base.rstrip('/')}/responses", data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",
                                               "User-Agent": runtime.Agent.user_agent})
-        with urllib.request.urlopen(req, timeout=300) as resp:
+        with auth.urlopen(req, timeout=300) as resp:
             return runtime.read_stream(resp)
 
     def user(text: str) -> dict[str, Any]:
@@ -449,7 +449,7 @@ def cmd_models(args: argparse.Namespace) -> int:
             models = auth.list_models(token, base)
             session.refresh_models(token, base, timeout=5)
         else:
-            key = providers.api_key(env)
+            key = providers.request_key(env)
             if not key and base.rstrip("/") == prov.api_base.rstrip("/"):
                 print(session.credentials_problem({"provider": name}) or f"Set {env}.", file=sys.stderr)
                 return 1
@@ -534,7 +534,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             return 1
         base = str(cfg.get("api_base") or "")
         env = str(cfg.get("api_key_env") or "")
-        key = providers.api_key(env)
+        try:
+            key = providers.request_key(env)
+        except auth.NeedLogin as exc:
+            print(exc, file=sys.stderr)
+            return 1
         print(f"Freehand {__version__} check: {prov_name} at {base}")
         slugs = []
         try:
@@ -674,7 +678,14 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
     return rc
 
 
-VALUE_OPTIONS = {"-p", "--print", "--model", "--effort", "--provider", "--api-base", "--api-key-env"}
+VALUE_OPTIONS = {"-p", "--print", "--model", "--effort", "--provider", "--api-base", "--api-key-env", "--max-turns"}
+
+
+def positive(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be 1 or more, not {n}")
+    return n
 
 
 def first_message(argv: list[str], commands: set[str]) -> tuple[list[str], str | None]:
@@ -1311,6 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
                              "(--api-base)")
     parser.add_argument("--api-base", help="API base URL, e.g. https://openrouter.ai/api/v1 for --provider openai-chat")
     parser.add_argument("--api-key-env", help="environment variable that holds the API key")
+    parser.add_argument("--max-turns", type=positive, metavar="N", help="stop a run (interactively: each message) "
+                        'after N model calls; -p runs default to "max_turns" in config.json, else 1000')
     sub = parser.add_subparsers(dest="command")
     p = sub.add_parser("login", help="Continue with ChatGPT (your ChatGPT plan), or save an API key: "
                                      "`login openai`, `login anthropic`, or sign in with `login copilot`")
@@ -1447,7 +1460,7 @@ def main(argv: list[str] | None = None) -> int:
     cwd = Path.cwd()
     overrides = {k: v for k, v in (("model", args.session_model), ("reasoning_effort", args.session_effort),
                                     ("provider", args.provider), ("api_base", args.api_base),
-                                    ("api_key_env", args.api_key_env)) if v}
+                                    ("api_key_env", args.api_key_env), ("max_turns", args.max_turns)) if v}
     if args.provider == "openai-chat" and not (args.api_base and args.session_model):
         print("--provider openai-chat needs --api-base and --model (for example --api-base https://openrouter.ai/api/v1 "
               "--model <model id> --api-key-env OPENROUTER_API_KEY).", file=sys.stderr)

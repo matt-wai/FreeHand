@@ -61,7 +61,7 @@ def _call(state: dict[str, Any], path: str, body: dict[str, Any] | None = None, 
     req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
                                  method="GET" if body is None else "POST",
                                  headers={"Authorization": f"Bearer {state['token']}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with auth.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read() or b"{}")
 
 

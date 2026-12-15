@@ -646,7 +646,7 @@ def _abortable_opener(tracker: _SocketTracker) -> urllib.request.OpenerDirector:
             # check_hostname argument (the context carries it), and passing either fails every HTTPS call there.
             return self.do_open(_HTTPSConn, req, context=self._context)
 
-    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())
+    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(), _auth.NoRedirect())
 
 
 class _TrackedNetStream:
@@ -712,8 +712,15 @@ def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], r
                     return json.loads(resp.read().decode("utf-8"))
                 finally:
                     agent._resp = None
+    except _auth.Redirected as exc:
+        raise _redirected(exc.code, str(exc.reason)) from None
     except urllib.error.HTTPError as exc:
         raise HTTPStatusError(exc.code, exc.read().decode("utf-8", "replace"), _retry_after(exc.headers)) from None
+
+
+def _redirected(status: int, message: str) -> HTTPStatusError:
+    return HTTPStatusError(status, json.dumps({"error": {"message": f"{message}. If the service has moved there, "
+                                                                    "set api_base to the new address"}}))
 
 
 # ----------------------------------------------------------------------------------------------------------------- #
@@ -1220,6 +1227,7 @@ def anthropic_client(api_key: Any, base_url: str, max_retries: int = 0, timeout:
     """An SDK client. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the
     system proxy for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be
     sent to the proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces).
+    Redirects are not followed: on a redirect to another host httpx drops Authorization but sends x-api-key on.
 
     *google*: *api_key* is a Google access token and *base_url* a Vertex AI location
     (https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>); the SDK's Vertex client puts
@@ -1230,9 +1238,9 @@ def anthropic_client(api_key: Any, base_url: str, max_retries: int = 0, timeout:
     the region in the host, or else the one AWS_REGION or the default profile names."""
     import anthropic
     kwargs: dict[str, Any] = {"base_url": base_url, "max_retries": max_retries, "timeout": timeout}
-    if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
-        kwargs["http_client"] = anthropic.DefaultHttpxClient(
-            mounts={"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None})
+    local = urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1")
+    kwargs["http_client"] = anthropic.DefaultHttpxClient(follow_redirects=False, **(
+        {"mounts": {"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None}} if local else {}))
     vertex = VERTEX.fullmatch(base_url) if google else None
     if google and not vertex:
         raise ValueError(f"{base_url} is not a Vertex AI address like "
@@ -1552,6 +1560,9 @@ class Anthropic:
                     finally:
                         agent._resp = None
         except anthropic.APIStatusError as exc:
+            if exc.status_code in _auth.REDIRECTS:
+                where = exc.response.headers.get("location") or "another address"
+                raise _redirected(exc.status_code, _auth.redirect_message(where)) from None
             body = json.dumps(exc.body) if isinstance(exc.body, (dict, list)) else str(exc.body or exc.message)
             raise HTTPStatusError(exc.status_code, body, _retry_after(getattr(exc.response, "headers", None))) from None
         except anthropic.APITimeoutError:
@@ -1931,13 +1942,24 @@ def key_env(cfg: dict[str, Any], provider: Any) -> str | None:
 
 def api_key(env_name: str | None) -> str | None:
     """The key named *env_name*: from the environment, else the one saved under that name with `freehand login
-    <provider>` (auth.json)."""
+    <provider>` (auth.json). Without the whitespace around it: a key read from a file keeps its line ending."""
     if not env_name:
         return None
-    if os.environ.get(env_name):
-        return os.environ[env_name]
-    try:
-        return _auth.Store().api_keys().get(env_name)
-    except Exception:  # noqa: BLE001  (a task container without a home directory: there is nothing saved to find)
-        return None
+    value = (os.environ.get(env_name) or "").strip()
+    if not value:
+        try:
+            value = (_auth.Store().api_keys().get(env_name) or "").strip()
+        except Exception:  # noqa: BLE001  (a task container without a home directory: there is nothing saved to find)
+            return None
+    return value or None
+
+
+def request_key(env_name: str | None) -> str | None:
+    """api_key, for a request. A key that cannot go in an HTTP header is refused here, by the variable's name:
+    http.client and httpx would refuse it too, with the whole header, the key in it, in their error."""
+    key = api_key(env_name)
+    if key and not (key.isascii() and key.isprintable()):
+        raise _auth.NeedLogin(f"the API key in {env_name} contains characters not allowed in an HTTP header "
+                              "(such as a line break inside it); set it again")
+    return key
 

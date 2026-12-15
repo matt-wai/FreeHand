@@ -332,6 +332,8 @@ not start (no credentials, no task) and 130 when interrupted.
 - `-p -` reads the task from standard input. Standard input is read only when asked for like this.
 - `-c -p TASK` sends TASK as the next message of the most recent session in this directory, and
   `--resume ID -p TASK` of a given one. The session keeps its provider; `--model` and `--effort` apply to this run.
+- `--max-turns N` stops the run after N model calls (`stopped_max_turns`); without it, `max_turns` in
+  `~/.freehand/config.json` applies, else 1000.
 - Nobody is asked whether to trust the folder, so a folder you have not trusted runs without its `AGENTS.md`, Cursor
   rules and project skills, and stderr says so when it has them.
 - A task or message that is a slash command of the kind that is a message (your own, a trusted project's, a
