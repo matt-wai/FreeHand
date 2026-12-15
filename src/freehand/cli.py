@@ -646,7 +646,8 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
                                       overrides={k: v for k, v in overrides.items() if k not in bound})
     else:
         trusted = session.trust(cwd) is True
-        if not trusted and (session.project_files(cwd) or session.skills(cwd) != session.skills(cwd, project=False)):
+        if not trusted and (session.instructions(cwd) != session.instructions(cwd, project=False)
+                            or session.skills(cwd) != session.skills(cwd, project=False)):
             # Nobody is asked here, so without this line the project's instructions would just quietly be missing.
             print(UNTRUSTED_HEADLESS, file=sys.stderr)
         d = session.create(cwd, interactive=False, overrides=overrides)
@@ -852,19 +853,27 @@ def cmd_trace(args: argparse.Namespace) -> int:
 
 
 def cmd_skills(args: argparse.Namespace) -> int:
-    """The skills a session started here would be told about, and where they are looked for."""
+    """The skills and Cursor rules a session started here would be told about, where skills are looked for, and the
+    instruction files its first message carries."""
     from freehand import session
     cwd = Path.cwd()
     trusted = session.trust(cwd) is True
     found = session.skills(cwd, project=trusted)
+    files, rules = session.instructions(cwd, project=trusted)
     for s in found:
         print(f"{s['name']}  {s['description'][:100]}\n    {s['path']}")
+    for r in rules:
+        print(f"{r['name']} (rule)  {r['description'][:100]}\n    {r['path']}")
     if not found:
         print("No skills. A skill is a directory with a SKILL.md that opens with `name:` and `description:`, in:")
         for d in session.skill_dirs(cwd, project=trusted):
             print(f"  {d}")
+    if files:
+        print("Instructions in the first message:")
+        for f in files:
+            print(f"  {f['path']}" + "".join(f"\n    imports {p}" for p in f["imports"]))
     if not trusted:
-        print("This folder is not trusted, so its own skills are left out.")
+        print("This folder is not trusted, so its own instructions, rules and skills are left out.")
     return 0
 
 
@@ -920,6 +929,39 @@ def cmd_mcp(args: argparse.Namespace) -> int:
             return 1
         session.save_setting("mcp_servers", {k: v for k, v in raw.items() if k != args.server})
         print(f"Removed {args.server}.")
+        return 0
+    if action == "import":
+        sources = mcp.import_sources(Path.cwd(), args.source, args.project)
+        if not sources:
+            print("Cursor and Claude Code have no MCP servers set up here" + ("." if args.project else
+                  " (--project also reads this folder's)."))
+            return 0
+        taken: dict[str, dict[str, Any]] = {}
+        skipped = 0
+        for where, found, folder in sources:
+            print(where)
+            for name, spec in found.items():
+                key = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-_.") or "server"
+                new, why = mcp.translate(spec, folder)
+                if new is not None and key in taken:
+                    new, why = None, "a place above has one of that name"
+                elif new is not None and key in raw and not args.force:
+                    new, why = None, "already set up (--force replaces it)"
+                if new is None:
+                    skipped += 1
+                    print(f"  skipped  {name}: {why}")
+                    continue
+                taken[key] = new
+                print(f"  {'would import' if args.dry_run else 'imported'}  {name}" + (f" as {key}" if key != name
+                      else "") + f" ({mcp.brief(new)})" + (f"; {why}" if why else ""))
+        if args.dry_run:
+            print(f"Nothing was written (--dry-run): {len(taken)} to import, {skipped} skipped.")
+        elif taken:
+            session.save_setting("mcp_servers", {**raw, **taken})
+            print(f"Imported {len(taken)}, skipped {skipped}. New sessions are told about them; "
+                  "`freehand mcp tools NAME` checks that one answers.")
+        else:
+            print(f"Nothing imported ({skipped} skipped).")
         return 0
     spec = known.get(args.server)
     if spec is None:
@@ -1319,7 +1361,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--output", help="--request: write to this file instead of stdout")
     p.set_defaults(func=cmd_trace)
     sub.add_parser("skills", help="list the skills a session here is told about").set_defaults(func=cmd_skills)
-    p = sub.add_parser("mcp", help="MCP servers: list, add, remove; `tools` and `call` reach one from a command")
+    p = sub.add_parser("mcp", help="MCP servers: list, add, remove, import; `tools` and `call` reach one from a "
+                                   "command")
     p.set_defaults(func=cmd_mcp)
     m = p.add_subparsers(dest="action")
     m.add_parser("list", help="the servers in config.json")
@@ -1334,6 +1377,13 @@ def main(argv: list[str] | None = None) -> int:
                    help="keep a stdio server running in the background across calls (idle timeout 5 min)")
     a.add_argument("argv", nargs="*", metavar="COMMAND", help="after `--`: the command that starts the server")
     m.add_parser("remove", help="remove a server").add_argument("server", metavar="NAME")
+    i = m.add_parser("import", help="copy the servers Cursor and Claude Code have set up (~/.cursor/mcp.json, "
+                                    "~/.claude.json) into config.json")
+    i.add_argument("--from", dest="source", choices=["cursor", "claude"], help="only this tool's (default: both)")
+    i.add_argument("--project", action="store_true", help="also this folder's: .cursor/mcp.json, .mcp.json and "
+                   "Claude Code's servers for it, used in place of your own of the same name")
+    i.add_argument("--force", action="store_true", help="replace a server of the same name in config.json")
+    i.add_argument("--dry-run", action="store_true", help="show what would be imported and write nothing")
     d_mcp = m.add_parser("_daemon", help=argparse.SUPPRESS)
     d_mcp.add_argument("server", metavar="NAME")
     t = m.add_parser("tools", help="a server's tools; with a tool's name, its description and input schema")

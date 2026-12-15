@@ -114,7 +114,7 @@ sharing.
 | `/resume` keys | Ctrl-A every folder's sessions, Ctrl-R rename, Ctrl-D delete (to `~/.freehand/trash`) |
 | `/init`, `/review` | ask the model to write an AGENTS.md for this repository, or to review the uncommitted changes |
 | `/context` | open the model's editable transcript in `$EDITOR` |
-| `/skills` | the skills this folder's sessions are told about |
+| `/skills` | the skills (and Cursor rules to read on demand) this folder's sessions are told about |
 | `/diff` | what the files changed since your last message (`/diff all`: the whole session; `/diff PATH` for one) |
 | `/undo` | restore the files to before one of your messages, one turn at a time |
 | `/copy` | copy the model's last reply as Markdown; `/copy N` the Nth from the end, `/copy code` a code block |
@@ -122,7 +122,7 @@ sharing.
 | `/vim` | vim keys in the input, or the usual ones again (`editor_mode` in config) |
 | `/mouse` | leave selection and scrolling to the terminal, or take them back (`mouse` in config) |
 | `/export` | save the session as a self-contained web page |
-| `/status`, `/usage` | model, credentials, context, token use, MCP servers and skills |
+| `/status`, `/usage` | model, credentials, context, token use, instruction files, MCP servers, skills and rules |
 | `/new` (or `/clear`), `/rename` | start a fresh session (in the same folder, as trusted as this one), name this one |
 | `/mcp` | your MCP servers; pick one to list its tools (`/mcp NAME`) |
 | `/login` | continue with ChatGPT or paste an API key (typed unseen) |
@@ -142,8 +142,22 @@ A turn longer than 30 seconds rings the terminal bell when it ends; set `"notify
 
 The first message of a session carries the environment (cwd, OS, shell, date, git root), your own
 `~/.freehand/AGENTS.md` if you keep one, every `AGENTS.md` from the repository root down to the current directory
-(`CLAUDE.md` where a directory has no `AGENTS.md`), and one line per skill. The system prompt is
-[`src/freehand/prompt.md`](../src/freehand/prompt.md): seven lines.
+(`CLAUDE.md` where a directory has no `AGENTS.md`), each followed by that directory's Cursor rules that always apply,
+and one line per skill. The system prompt is [`src/freehand/prompt.md`](../src/freehand/prompt.md): seven lines.
+
+A folder set up for Cursor or Claude Code needs nothing copied:
+
+- A line of an `AGENTS.md` or `CLAUDE.md` that is only `@path` (Claude Code's import, such as
+  `@.cursor/rules/rules.mdc`) is replaced by that file, relative to the file naming it, up to five files deep. A
+  line naming no file, or inside a code block, stays as written; each file is given once.
+- `.cursor/rules/*.mdc` with `alwaysApply: true` are given whole, without their frontmatter. A rule with a
+  `description` that does not always apply gets one line, like a skill, and the model reads it when a task matches;
+  a rule with neither (used in Cursor only when you name it) is left out.
+- Skills in `.claude/skills/` and `.cursor/skills/` are found as Freehand's are (below), and so are MCP servers once
+  imported (`freehand mcp import`).
+
+`freehand skills` lists the instruction files a session here is given, with what they import, and the rules and
+skills it is told about; `/status` names the files and counts the rest.
 
 ## Skills
 
@@ -158,8 +172,10 @@ description: Cut a release: bump the version, tag, build, publish.
 1. ...
 ```
 
-Freehand looks in `~/.freehand/skills/`, and in a folder you trust also in `.agents/skills/` and
-`.freehand/skills/` of the repository and of the current directory. The model is told each skill's name,
+Freehand looks in `~/.claude/skills/`, `~/.cursor/skills/`, `~/.agents/skills/` and `~/.freehand/skills/`, and in a
+folder you trust also in `.claude/skills/`, `.cursor/skills/`, `.agents/skills/` and `.freehand/skills/` of the
+repository and of the current directory. Of two skills with one name, the one later in that order is used, so a
+project's replaces your own. The model is told each skill's name,
 description and path, and reads the file itself when a task matches; nothing of a skill is in the context until
 then. `freehand skills` (or `/skills`) lists what a session is told about. Without skills the first message is what
 it was. `/NAME` (a skill's name) asks the model to use that skill.
@@ -184,15 +200,29 @@ freehand mcp tools files read_file   # one tool with its description and input s
 freehand mcp call files read_file '{"path": "todo.md"}'
 ```
 
-Servers are kept under `mcp_servers` in `~/.freehand/config.json`. `${NAME}` in `--env` and `--header` values is
-read from the environment at each call, so a token does not have to be in the file.
+Servers are kept under `mcp_servers` in `~/.freehand/config.json`. `${NAME}` (or `${NAME:-default}`) in the
+command, its arguments, `--url`, `--env` and `--header` values is read from the environment at each call, so a token
+does not have to be in the file.
+
+```bash
+freehand mcp import --dry-run     # what Cursor (~/.cursor/mcp.json) and Claude Code (~/.claude.json) have set up
+freehand mcp import               # copy them; --from cursor|claude for one tool only
+freehand mcp import --project     # also this folder's .cursor/mcp.json, .mcp.json and Claude Code's servers for it
+```
+
+Import prints each server it copies or skips (with the program or host only, never arguments or headers). A name
+already in `config.json` is kept unless you add `--force`; a project's server comes before your own of the same name,
+as in those tools. Cursor's `${env:NAME}` becomes `${NAME}`, so a variable is still read at each call; `${userHome}`,
+and in a project's file `${workspaceFolder}`, become the folders they name. A server on the older SSE transport, a
+disabled one, and one in your own file that names `${workspaceFolder}` are skipped, with the reason.
 
 A session whose first message is sent while servers are set up is told their names and the `tools` and `call`
 commands, nothing more. The model lists a server's tools when it wants them, so no tool description is in the
 context before that, and a session without servers starts as it always did.
 
 A server is started (or connected to) for each call, with your permissions, like any other command. Tools are all
-this client asks a server for; a server's own requests (sampling, roots, elicitation) are declined. A repository cannot add servers.
+this client asks a server for; a server's own requests (sampling, roots, elicitation) are declined. A repository
+cannot add servers; `freehand mcp import --project` copies its servers only when you run it.
 
 ## In a browser, and the desktop app
 
@@ -302,8 +332,8 @@ not start (no credentials, no task) and 130 when interrupted.
 - `-p -` reads the task from standard input. Standard input is read only when asked for like this.
 - `-c -p TASK` sends TASK as the next message of the most recent session in this directory, and
   `--resume ID -p TASK` of a given one. The session keeps its provider; `--model` and `--effort` apply to this run.
-- Nobody is asked whether to trust the folder, so a folder you have not trusted runs without its `AGENTS.md` and
-  project skills, and stderr says so when it has them.
+- Nobody is asked whether to trust the folder, so a folder you have not trusted runs without its `AGENTS.md`, Cursor
+  rules and project skills, and stderr says so when it has them.
 - A task or message that is a slash command of the kind that is a message (your own, a trusted project's, a
   skill, `/init`, `/review`) is sent as the text it stands for, as in the terminal. Freehand's own commands
   (`/model`, `/undo`, ...) are interactive only.
@@ -333,9 +363,10 @@ credentials. That is by design: you draw the boundary around Freehand, not insid
 you do not trust, run Freehand in a container or a VM ([container.md](container.md) has a ready setup).
 
 The first interactive start in a folder asks whether you trust it; the answer is kept per repository under `projects`
-in `~/.freehand/config.json`. Trust decides one thing: whether the folder's `AGENTS.md` (or `CLAUDE.md`) and its
-project skills (`.agents/skills/`, `.freehand/skills/`) go into the first message of a session. A folder you have
-not trusted cannot add instructions to the model that way. It does not limit what commands can do.
+in `~/.freehand/config.json`. Trust decides one thing: whether the folder's `AGENTS.md` (or `CLAUDE.md`, with the
+files it imports), its Cursor rules and its project skills (`.claude/skills/`, `.cursor/skills/`, `.agents/skills/`,
+`.freehand/skills/`) go into the first message of a session. A folder you have not trusted cannot add instructions
+to the model that way. It does not limit what commands can do.
 
 What still keeps a mistake small:
 

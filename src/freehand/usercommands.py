@@ -80,7 +80,7 @@ def expand(cwd: Path, text: str, project: bool = True, taken: Any = ()) -> str |
         body = f"Use the `{name}` skill: read {command['path']} first and follow it.\n\n$ARGUMENTS"
     else:
         try:
-            body = _without_front_matter(Path(command["path"]).read_text(encoding="utf-8", errors="replace"))
+            body = session.without_front_matter(Path(command["path"]).read_text(encoding="utf-8", errors="replace"))
         except OSError:
             return None
     if "$ARGUMENTS" in body:
@@ -90,17 +90,8 @@ def expand(cwd: Path, text: str, project: bool = True, taken: Any = ()) -> str |
     return body.strip()
 
 
-def _without_front_matter(text: str) -> str:
-    lines = text.splitlines()
-    if lines and lines[0].strip() == "---":
-        for i, line in enumerate(lines[1:], 1):
-            if line.strip() == "---":
-                return "\n".join(lines[i + 1:])
-    return text
-
-
 def _first_line(text: str) -> str:
-    for line in _without_front_matter(text).splitlines():
+    for line in session.without_front_matter(text).splitlines():
         if line.strip():
             return line.strip().lstrip("#").strip()
     return ""

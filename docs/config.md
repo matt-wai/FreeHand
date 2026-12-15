@@ -42,7 +42,7 @@ replaced by defaults and never written over.
 | `stream_idle_timeout_ms` | milliseconds | `300000` | timeout waiting for response data; a connection that sends only keep-alives gets four times as long |
 | `retry_budget_s` | seconds or `null` | `null` | optional cap on accumulated retry waits, excluding request time |
 | `gateway` | an object | none | one service for several model families: see [gateway.md](gateway.md) |
-| `mcp_servers` | `{"<name>": {...}}` | none | MCP servers, written by `freehand mcp add`: see [MCP servers](usage.md#mcp-servers) |
+| `mcp_servers` | `{"<name>": {...}}` | none | MCP servers, written by `freehand mcp add` and `freehand mcp import`: see [MCP servers](usage.md#mcp-servers) |
 
 `model`, `api_base`, `api_key_env`, `auth`, `aws_profile`, `request_extra` and `service_tier` belong to the `provider`
 in the same file; a session started with another `--provider` does not take them.
@@ -355,7 +355,7 @@ Freehand has no sandbox: commands run with your account's permissions. See the
 | `shell_environment_policy` | object | inherit all | subprocess env policy: `inherit` (`all`/`core`/`none`), `ignore_default_excludes` (`false` scrubs `*KEY*`/`*SECRET*`/`*TOKEN*`), `exclude`, `include_only`, `set` |
 | `hooks` | `{"<event>": [...]}` | none | user-only lifecycle hooks (`on_session_start`, `pre_bash`, `post_bash`, `post_turn`); non-zero `pre_bash` blocks the command |
 | `model_catalog_url` | URL or `null` | `https://models.dev/api.json` | catalog used by `freehand models --sync` for context windows and pricing; `null` disables sync |
-| `projects` | `{"<path>": "trusted" \| "untrusted"}` | none | your answers to "Do you trust the files in this folder?": whether its `AGENTS.md` and project skills are loaded |
+| `projects` | `{"<path>": "trusted" \| "untrusted"}` | none | your answers to "Do you trust the files in this folder?": whether its `AGENTS.md`, Cursor rules and project skills are loaded |
 
 Freehand waits for a hook's own command; processes the hook starts in the background keep running after it exits.
 Redirect such a process's output (`cmd > /dev/null 2>&1 &`, or to a log file): otherwise what it prints is kept in a
@@ -399,11 +399,14 @@ numbers and usage totals remain cumulative. `max_cost_usd` still limits the tota
 | `FREEHAND_INSTALL_SPEC` | for `install.sh`: what to install instead of the GitHub source, such as a local checkout |
 
 An entry of `mcp_servers` is `{"command": "...", "args": [...], "env": {...}}` for a server started as a process,
-or `{"url": "...", "headers": {...}}` for one over HTTP. `${NAME}` in `env` and `headers` values is read from the
-environment at each call.
+or `{"url": "...", "headers": {...}}` for one over HTTP. `${NAME}` in `command`, `args`, `url`, `env` and `headers`
+is read from the environment at each call; `${NAME:-default}` gives the default when the variable is unset or empty.
+`freehand mcp import` writes entries in this form from Cursor's `mcp.json` and Claude Code's `~/.claude.json`.
 
 ## There is no project configuration
 
 A repository cannot change Freehand's settings: a file in it could point requests (and your key) at another
-server, add a hook, or add an MCP server. What a repository can give the model is instructions
-(`AGENTS.md`) and skills, and only in a folder you trust.
+server, add a hook, or add an MCP server. What a repository can give the model is instructions (`AGENTS.md` or
+`CLAUDE.md`, the files they import with `@path`, and Cursor rules in `.cursor/rules/`) and skills, and only in a
+folder you trust. Its `.cursor/mcp.json` or `.mcp.json` servers are copied only when you run
+`freehand mcp import --project`.

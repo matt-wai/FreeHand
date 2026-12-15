@@ -11,8 +11,9 @@ Servers are named under "mcp_servers" in ~/.freehand/config.json:
 
 A server with "command" is started for each call and spoken to over its standard input and output; one with "url" is
 spoken to over HTTP (the streamable HTTP transport: a POST per message, answered as JSON or as an event stream).
-`${NAME}` in env and headers is taken from the environment, so no secret has to be in the file. A repository cannot
-add servers: like every setting, they are the person's own.
+`${NAME}` (or `${NAME:-default}`) in the command, args, url, env and headers is taken from the environment, so no
+secret has to be in the file. A repository cannot add servers: like every setting, they are the person's own.
+`freehand mcp import` copies those Cursor and Claude Code have set up, when the person asks for it.
 
 Standard library only. This client asks for tools and nothing else: a server's own requests (sampling, roots,
 elicitation) are answered "not supported".
@@ -31,6 +32,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
 from pathlib import Path
@@ -60,8 +62,10 @@ class McpError(Exception):
 
 
 def expand(value: Any) -> str:
-    """`${NAME}` from the environment; a name that is not set becomes nothing."""
-    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), ""), str(value))
+    """`${NAME}` from the environment; a name that is not set (or is empty) becomes the default of
+    `${NAME:-default}`, else nothing."""
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}",
+                  lambda m: os.environ.get(m.group(1)) or m.group(2) or "", str(value))
 
 
 def servers(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -76,6 +80,89 @@ def describe(spec: dict[str, Any]) -> str:
     return " ".join([str(spec["command"]), *map(str, spec.get("args") or [])])
 
 
+def brief(spec: dict[str, Any]) -> str:
+    """A server's program or host only: its arguments, path, query and headers often hold a token."""
+    if spec.get("url"):
+        return urllib.parse.urlsplit(str(spec["url"])).hostname or "a url"
+    return Path(str(spec["command"])).name
+
+
+# ---- servers other agents have set up ----------------------------------------------------------------------------- #
+def _json_file(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _entries(data: Any, *keys: str) -> dict[str, dict[str, Any]]:
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def import_sources(cwd: Path, tool: str | None = None, project: bool = False
+                   ) -> list[tuple[str, dict[str, dict[str, Any]], Path | None]]:
+    """The MCP servers Cursor (*tool* "cursor") and Claude Code ("claude") have set up, per place that has any:
+    (where, servers, folder), *folder* being the project a project's place belongs to and None for the person's own.
+    With *project*, this folder's places come first: there, as in those tools, a project's server is the one used."""
+    from freehand import session
+    home, cwd = session.user_home(), cwd.resolve()
+    bases = list(dict.fromkeys([cwd, session.git_root(cwd) or cwd])) if project else []
+
+    def where(path: Path) -> str:
+        return "~" + str(path)[len(str(home)):] if str(path).startswith(str(home) + os.sep) else str(path)
+
+    found: list[tuple[str, dict[str, dict[str, Any]], Path | None]] = []
+    if tool in (None, "cursor"):
+        for base, path in [*((b, b / ".cursor" / "mcp.json") for b in bases), (None, home / ".cursor" / "mcp.json")]:
+            found.append((where(path), _entries(_json_file(path), "mcpServers"), base))
+    if tool in (None, "claude"):
+        claude = home / ".claude.json"
+        data = _json_file(claude)
+        for b in bases:
+            found.append((f"{where(claude)} (for {b})", _entries(data, "projects", str(b), "mcpServers"), b))
+            found.append((where(b / ".mcp.json"), _entries(_json_file(b / ".mcp.json"), "mcpServers"), b))
+        found.append((where(claude), _entries(data, "mcpServers"), None))
+    return [entry for entry in found if entry[1]]
+
+
+def translate(spec: dict[str, Any], folder: Path | None) -> tuple[dict[str, Any] | None, str]:
+    """A Cursor or Claude Code server as an entry of mcp_servers, and a note; or None and why it cannot be one.
+    Cursor's ${env:NAME} becomes ${NAME}, read from the environment at each call as before, so no value is copied
+    that was not in the file; ${userHome}, and in a project's file ${workspaceFolder}, become the folders they name."""
+    from freehand import session
+    names = {"userHome": str(session.user_home()), "pathSeparator": "/", "/": "/"}
+    if folder is not None:
+        names.update(workspaceFolder=str(folder), workspaceFolderBasename=folder.name)
+    if spec.get("disabled") is True:
+        return None, "it is disabled there"
+    if str(spec.get("type") or "").lower() == "sse":
+        return None, "it uses the older SSE transport, which this client does not speak"
+    if folder is None and "${workspaceFolder" in json.dumps(spec):
+        return None, "it uses ${workspaceFolder}, which stands for whichever folder is open"
+
+    def fix(value: Any) -> str:
+        return re.sub(r"\$\{(env:)?([^}]*)\}", lambda m: "${" + m[2] + "}" if m[1] else names.get(m[2], m[0]),
+                      str(value))
+
+    def table(value: Any) -> dict[str, str]:
+        return {str(k): fix(v) for k, v in value.items()} if isinstance(value, dict) else {}
+
+    if spec.get("url"):
+        out: dict[str, Any] = {"url": fix(spec["url"])}
+        out.update({"headers": table(spec["headers"])} if table(spec.get("headers")) else {})
+    elif spec.get("command"):
+        args = spec.get("args") if isinstance(spec.get("args"), list) else []
+        out = {"command": fix(spec["command"]), "args": [fix(a) for a in args]}
+        out.update({"env": table(spec["env"])} if table(spec.get("env")) else {})
+        out.update({"cwd": fix(spec["cwd"])} if spec.get("cwd") else {})
+    else:
+        return None, "it has neither a command nor a url"
+    return out, "its envFile is not read: put those variables in env" if spec.get("envFile") else ""
+
+
 # ---- transports --------------------------------------------------------------------------------------------------- #
 class Stdio:
     """A server started as a process: one JSON message per line, in and out."""
@@ -83,7 +170,7 @@ class Stdio:
     def __init__(self, spec: dict[str, Any]) -> None:
         value = str if spec.get("_literal") else expand
         env = {**os.environ, **{str(k): value(v) for k, v in (spec.get("env") or {}).items()}}
-        argv = [str(spec["command"]), *map(str, spec.get("args") or [])]
+        argv = [value(spec["command"]), *map(value, spec.get("args") or [])]
         try:
             self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          env=env, cwd=spec.get("cwd") or None)
@@ -160,8 +247,8 @@ class Http:
     """A server at a URL: each message is a POST; its answer is one JSON message, or an event stream of them."""
 
     def __init__(self, spec: dict[str, Any]) -> None:
-        self.url = str(spec["url"])
         value = str if spec.get("_literal") else expand
+        self.url = value(spec["url"])
         self.headers = {str(k): value(v) for k, v in (spec.get("headers") or {}).items()}
         self.session: str | None = None
         self.version: str | None = None
@@ -294,7 +381,7 @@ class Client:
 def _socket_path(name: str, spec: dict[str, Any]) -> Path:
     """Stable Unix socket path for a persistent stdio server (changes when its command, args or env change)."""
     sig = hashlib.sha256(json.dumps({
-        "command": spec.get("command"), "args": spec.get("args") or [],
+        "command": expand(spec.get("command")), "args": [expand(a) for a in spec.get("args") or []],
         "cwd": spec.get("cwd"), "env": {str(k): expand(v) for k, v in sorted((spec.get("env") or {}).items())},
     }, sort_keys=True).encode("utf-8")).hexdigest()[:12]
     root = auth.home() / "mcp"
